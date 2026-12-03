@@ -145,7 +145,13 @@ class MediaPipeLandmarkExtractor:
         video_path: Path | str,
         *,
         progress: Callable[[int, int], None] | None = None,
+        max_seconds: float = 0.0,
     ) -> list[TrackedFrame]:
+        """Track every frame, or only those up to ``max_seconds`` when it is positive.
+
+        Stopping here, rather than trimming afterwards, keeps a long video from
+        costing a full MediaPipe pass that the caller would discard anyway.
+        """
         import cv2
 
         capture = cv2.VideoCapture(str(video_path))
@@ -155,11 +161,15 @@ class MediaPipeLandmarkExtractor:
         if not fps or fps != fps:
             fps = 30.0
         total = max(0, int(capture.get(cv2.CAP_PROP_FRAME_COUNT)))
+        if max_seconds > 0 and total:
+            total = min(total, int(max_seconds * fps) + 1)
         report_every = max(1, round(fps))
 
         frames: list[TrackedFrame] = []
         try:
             while True:
+                if max_seconds > 0 and len(frames) / fps > max_seconds:
+                    break
                 ok, raw = capture.read()
                 if not ok:
                     break
