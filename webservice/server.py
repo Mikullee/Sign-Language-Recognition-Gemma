@@ -411,12 +411,15 @@ def _boundary_of(content_type: str) -> bytes:
     raise ValueError("multipart upload has no boundary")
 
 
-def read_multipart_file(rfile, length: int, content_type: str, destination) -> str:
+def read_multipart_file(
+    rfile, length: int, content_type: str, destination, part_headers: list[str] | None = None
+) -> str:
     """Copy the first file part of a multipart body to ``destination``.
 
     Written by hand rather than with ``cgi.FieldStorage``, which was removed in
     Python 3.13, and streamed rather than buffered so a 200 MB upload does not
-    become 200 MB of resident memory.  Returns the client-supplied filename.
+    become 200 MB of resident memory.  Returns the client-supplied filename;
+    the file part's own headers are appended to ``part_headers`` when given.
     """
     boundary = b"--" + _boundary_of(content_type)
     remaining = length
@@ -446,6 +449,8 @@ def read_multipart_file(rfile, length: int, content_type: str, destination) -> s
         if "filename=" not in disposition:
             continue
         filename = disposition.split("filename=", 1)[1].strip().strip('"')
+        if part_headers is not None:
+            part_headers.extend(headers)
         break
 
     if not filename:
@@ -469,6 +474,31 @@ def read_multipart_file(rfile, length: int, content_type: str, destination) -> s
             window = window[-keep:]
     destination.write(window.split(terminator)[0])
     return filename
+
+
+#: Part Content-Types a browser plausibly sends for a video; anything else
+#: (text/html, image/*, application/x-msdownload ...) is refused outright.
+_ACCEPTED_PART_TYPES = ("video/", "application/octet-stream")
+_QUICKTIME_ATOMS = {b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"}
+
+
+def looks_like_video(head: bytes, suffix: str) -> bool:
+    """Check the container signature, since the extension and MIME are client claims."""
+    if suffix in {".mp4", ".m4v", ".mov"}:
+        return len(head) >= 8 and head[4:8] in _QUICKTIME_ATOMS
+    if suffix in {".webm", ".mkv"}:
+        return head.startswith(b"\x1a\x45\xdf\xa3")
+    if suffix == ".avi":
+        return head.startswith(b"RIFF") and head[8:12] == b"AVI "
+    return False
+
+
+def _part_type(part_headers: list[str]) -> str:
+    for header in part_headers:
+        name, _, value = header.partition(":")
+        if name.strip().lower() == "content-type":
+            return value.split(";", 1)[0].strip().lower()
+    return ""
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────
@@ -610,20 +640,32 @@ class Handler(BaseHTTPRequestHandler):
         self._json(stream_payload(self.config, payload))
 
     def _handle_upload(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > MAX_UPLOAD_BYTES:
-            raise ValueError(f"upload must be between 1 byte and {MAX_UPLOAD_BYTES} bytes")
-        handle, temp_path = tempfile.mkstemp()
-        with os.fdopen(handle, "wb") as target:
-            filename = read_multipart_file(
-                self.rfile, length, self.headers.get("Content-Type", ""), target
-            )
-        suffix = Path(filename).suffix.lower()
-        if suffix not in VIDEO_SUFFIXES:
-            Path(temp_path).unlink(missing_ok=True)
-            raise ValueError(f"unsupported video type: {suffix or '(none)'}")
-        job_id = create_job(Path(filename).name)
-        enqueue(job_id, Path(temp_path))
+        length = self._content_length(MAX_UPLOAD_BYTES)
+        handle, temp_name = tempfile.mkstemp()
+        temp_path = Path(temp_name)
+        queued = False
+        try:
+            part_headers: list[str] = []
+            with os.fdopen(handle, "wb") as target:
+                filename = read_multipart_file(
+                    self.rfile, length, self.headers.get("Content-Type", ""), target, part_headers
+                )
+            suffix = Path(filename).suffix.lower()
+            if suffix not in VIDEO_SUFFIXES:
+                raise ValueError(f"unsupported video type: {suffix or '(none)'}")
+            part_type = _part_type(part_headers)
+            if part_type and not part_type.startswith(_ACCEPTED_PART_TYPES):
+                raise ValueError("the uploaded part is not declared as a video")
+            with temp_path.open("rb") as handle_in:
+                head = handle_in.read(16)
+            if not looks_like_video(head, suffix):
+                raise ValueError(f"file content is not a {suffix} video")
+            job_id = create_job(Path(filename).name)
+            enqueue(job_id, temp_path)
+            queued = True
+        finally:
+            if not queued:
+                temp_path.unlink(missing_ok=True)
         self._json({"ok": True, "job_id": job_id})
 
     def _handle_url(self) -> None:
