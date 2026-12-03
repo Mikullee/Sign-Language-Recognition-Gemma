@@ -190,7 +190,7 @@ test('primary tracking includes missing torso and does not assume unknown torso 
 test('switching back to automatic mode clears the previous session display',()=>{
   const {context,$}=runtime('auto');
   Object.assign(context,{camOn:false,document:{querySelectorAll:()=>[]},recBtn:{style:{}},
-    performance:{now:()=>1000},autoSession:'old',autoSeen:1,autoT0:0});
+    performance:{now:()=>1000},crypto:globalThis.crypto,autoSession:'old',autoSeen:1,autoT0:0});
   vm.runInContext(between('function setMode(', 'async function flushAuto('),context);
   context.renderAutoState({calibrated:true,state:'SIGNING_ACTIVE',rest_motion_score:.3,
     rest_motion_threshold:.15,segment_elapsed_sec:8,segment_limit_sec:10,reference_revision:4});

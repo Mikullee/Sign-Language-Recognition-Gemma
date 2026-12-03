@@ -26,6 +26,7 @@ import argparse
 import ipaddress
 import json
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -62,6 +63,9 @@ VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
 DOWNLOAD_TIMEOUT = 150
 #: /analyze_url only ever carries {"url": "..."}; nothing legitimate is larger.
 MAX_URL_JSON_BYTES = 64 * 1024
+#: Upper bound on live /stream state machines; each one keeps a pre-roll buffer.
+MAX_STREAM_SESSIONS = 256
+STREAM_SESSION_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class HttpError(Exception):
@@ -330,6 +334,8 @@ def _stream_session(session_id: str, trigger_config, *, reset: bool) -> dict[str
     _sweep_streams()
     with _STREAMS_LOCK:
         entry = _STREAMS.get(session_id)
+        if entry is None and len(_STREAMS) >= MAX_STREAM_SESSIONS:
+            raise HttpError(503, "too many live sessions; try again shortly")
         if entry is None or reset:
             entry = {
                 "controller": WebAutoKnee42Controller(trigger_config, initial_mode="auto"),
@@ -352,7 +358,11 @@ def stream_payload(config: "ServiceConfig", payload: dict) -> dict:
     distinct from the immutable legacy controller. Strict knee settings remain
     an engineering candidate until knee-protocol recordings validate them.
     """
-    session_id = str(payload.get("session", ""))[:64] or "default"
+    # Every tab must name its own session. A shared fallback id used to put all
+    # clients that omitted it into one state machine, mixing their calibration.
+    session_id = payload.get("session")
+    if not isinstance(session_id, str) or not STREAM_SESSION_PATTERN.fullmatch(session_id):
+        raise ValueError("'session' must be 1-64 characters of letters, digits, '-' or '_'")
     entry = _stream_session(session_id, config.trigger_config, reset=bool(payload.get("reset")))
     with entry["lock"]:
         return _stream_chunk(config, payload, session_id, entry)
