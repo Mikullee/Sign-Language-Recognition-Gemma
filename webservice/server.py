@@ -23,9 +23,11 @@ it to a trusted network or put it behind a reverse proxy that authenticates.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import os
 import shutil
+import socket
 import ssl
 import subprocess
 import tempfile
@@ -37,6 +39,7 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import numpy as np
 
@@ -57,6 +60,8 @@ MAX_VIDEO_SECONDS = 180.0
 JOB_TTL_SECONDS = 3600
 VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
 DOWNLOAD_TIMEOUT = 150
+#: /analyze_url only ever carries {"url": "..."}; nothing legitimate is larger.
+MAX_URL_JSON_BYTES = 64 * 1024
 
 
 class HttpError(Exception):
@@ -556,6 +561,33 @@ def _part_type(part_headers: list[str]) -> str:
     return ""
 
 
+# ── link mode: refuse anything that is not a public web address ─────────────
+
+
+def validate_fetch_url(url: str) -> None:
+    """Allow only http(s) URLs whose host resolves solely to public addresses.
+
+    This stops the link mode from being pointed at loopback, the LAN or cloud
+    metadata services. It is checked once, before yt-dlp runs, so redirects and
+    DNS rebinding are not covered; the mode stays off unless --allow-url-fetch.
+    """
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https"):
+        raise ValueError("url must start with http:// or https://")
+    host = parts.hostname
+    if not host:
+        raise ValueError("url has no host")
+    try:
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, ValueError) as exc:
+        raise ValueError("url host cannot be resolved") from exc
+    for info in infos:
+        address = ipaddress.ip_address(info[4][0].split("%", 1)[0])
+        if not address.is_global:
+            raise ValueError("url must point to a public address")
+
+
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 
 
@@ -732,30 +764,38 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("URL fetching is disabled; start the server with --allow-url-fetch")
         if not shutil.which("yt-dlp"):
             raise ValueError("yt-dlp is not installed")
-        length = int(self.headers.get("Content-Length") or 0)
-        payload = json.loads(self.rfile.read(max(length, 0)).decode("utf-8") or "{}")
+        length = self._content_length(MAX_URL_JSON_BYTES)
+        payload = load_json_object(self.rfile.read(length))
         url = str(payload.get("url", "")).strip()
-        if not url.lower().startswith(("http://", "https://")):
-            raise ValueError("url must start with http:// or https://")
+        validate_fetch_url(url)
 
         job_id = create_job(url)
         target_dir = Path(tempfile.mkdtemp())
         update_job(job_id, state="running", phase="downloading")
         try:
             subprocess.run(
-                ["yt-dlp", "--no-playlist", "-o", str(target_dir / "video.%(ext)s"), url],
+                [
+                    "yt-dlp",
+                    "--ignore-config",
+                    "--no-playlist",
+                    "--max-filesize", str(MAX_UPLOAD_BYTES),
+                    "-o", str(target_dir / "video.%(ext)s"),
+                    "--",
+                    url,
+                ],
                 check=True,
                 capture_output=True,
                 timeout=DOWNLOAD_TIMEOUT,
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             shutil.rmtree(target_dir, ignore_errors=True)
-            raise ValueError(f"download failed: {exc}") from exc
+            print(f"[url {job_id[:8]}] download failed: {exc}", flush=True)
+            raise ValueError("download failed") from exc
         downloaded = next((p for p in target_dir.iterdir() if p.is_file()), None)
         if downloaded is None:
             shutil.rmtree(target_dir, ignore_errors=True)
             raise ValueError("download produced no file")
-        enqueue(job_id, downloaded)
+        enqueue(job_id, downloaded, cleanup_dir=target_dir)
         self._json({"ok": True, "job_id": job_id})
 
 
