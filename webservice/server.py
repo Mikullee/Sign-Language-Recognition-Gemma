@@ -63,6 +63,9 @@ VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
 DOWNLOAD_TIMEOUT = 150
 #: /analyze_url only ever carries {"url": "..."}; nothing legitimate is larger.
 MAX_URL_JSON_BYTES = 64 * 1024
+#: Idle seconds a connection may sit between reads before it is dropped, so a
+#: client that opens a request and never finishes it cannot hold a thread forever.
+REQUEST_TIMEOUT_SECONDS = 60
 #: Upper bound on live /stream state machines; each one keeps a pre-roll buffer.
 MAX_STREAM_SESSIONS = 256
 STREAM_SESSION_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -603,6 +606,7 @@ def validate_fetch_url(url: str) -> None:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "Knee42Webservice"
+    timeout = REQUEST_TIMEOUT_SECONDS
     config: ServiceConfig
 
     def log_message(self, fmt: str, *args: Any) -> None:
