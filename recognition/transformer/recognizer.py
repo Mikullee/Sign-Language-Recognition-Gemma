@@ -85,12 +85,28 @@ def _read_json(path: Path) -> Any:
         raise IntegrityError(f"cannot read {Path(path).name}: {exc}") from exc
 
 
-def verify_integrity_manifest(bundle_dir: Path) -> dict[str, str]:
-    """Check every pinned file in the bundle and return the verified digests."""
+def verify_integrity_manifest(
+    bundle_dir: Path, *, expected_manifest_sha256: str | None = None
+) -> dict[str, str]:
+    """Check every pinned file in the bundle and return the verified digests.
+
+    The manifest lives next to the files it pins, so on its own it catches
+    corruption and partial edits but not someone who rewrites the weights *and*
+    the manifest. ``expected_manifest_sha256``, supplied from outside the bundle
+    (command line or environment), closes that gap by pinning the manifest too.
+    """
     bundle_dir = Path(bundle_dir).resolve()
     manifest = bundle_dir / "integrity_manifest.sha256"
     if not manifest.is_file():
         raise IntegrityError(f"integrity manifest missing: {manifest}")
+    if expected_manifest_sha256 is not None:
+        wanted_manifest = expected_manifest_sha256.strip().lower()
+        actual_manifest = sha256_canonical_text_file(manifest)
+        if actual_manifest != wanted_manifest:
+            raise IntegrityError(
+                "integrity manifest does not match the pinned SHA-256: "
+                f"expected {wanted_manifest}, actual {actual_manifest}"
+            )
     expected: dict[str, str] = {}
     for line_number, line in enumerate(manifest.read_text(encoding="ascii").splitlines(), 1):
         if not line.strip():
@@ -138,10 +154,13 @@ def load_bundle(
     bundle_dir: Path,
     *,
     device: torch.device,
+    expected_manifest_sha256: str | None = None,
 ) -> tuple[Knee42TransformerBundle, Knee42Transformer]:
     """Verify a Transformer bundle and return it together with the loaded model."""
     bundle_dir = Path(bundle_dir).resolve()
-    digests = verify_integrity_manifest(bundle_dir)
+    digests = verify_integrity_manifest(
+        bundle_dir, expected_manifest_sha256=expected_manifest_sha256
+    )
 
     feature = _read_json(bundle_dir / "feature_config.json")
     expected_feature = {
@@ -240,11 +259,16 @@ class Knee42TransformerRecognizer:
         *,
         device: str = "cpu",
         threads: int | None = None,
+        expected_manifest_sha256: str | None = None,
     ) -> None:
         if threads is not None:
             torch.set_num_threads(int(threads))
         self.device = torch.device(device)
-        self.bundle, self.model = load_bundle(Path(bundle_dir), device=self.device)
+        self.bundle, self.model = load_bundle(
+            Path(bundle_dir),
+            device=self.device,
+            expected_manifest_sha256=expected_manifest_sha256,
+        )
         self.labels = self.bundle.labels
 
     def display_text(self, label_id: str) -> str:

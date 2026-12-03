@@ -90,7 +90,12 @@ class ServiceConfig:
             args.vendor_dir or os.environ.get("SLR_WEB_VENDOR_DIR", HERE / "vendor" / "mediapipe")
         )
         self.allow_url_fetch = bool(args.allow_url_fetch)
-        self.recognizer = Knee42TransformerRecognizer(self.bundle_dir)
+        pinned = getattr(args, "expected_manifest_sha256", None) or os.environ.get(
+            "SLR_EXPECTED_MANIFEST_SHA256"
+        )
+        self.recognizer = Knee42TransformerRecognizer(
+            self.bundle_dir, expected_manifest_sha256=pinned or None
+        )
         self.trigger_config = load_auto_trigger_config(args.trigger_config)
 
 
@@ -879,6 +884,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path("configs") / "auto_trigger_knee_v1.json",
         help="auto-trigger thresholds used by the camera's automatic mode",
+    )
+    parser.add_argument(
+        "--expected-manifest-sha256",
+        default=None,
+        help="refuse to start unless the bundle's integrity_manifest.sha256 has this "
+        "SHA-256 (also read from SLR_EXPECTED_MANIFEST_SHA256)",
     )
     parser.add_argument("--certfile", type=Path, default=None)
     parser.add_argument("--keyfile", type=Path, default=None)
