@@ -296,6 +296,11 @@ for (const k of MODES) $("tab-" + k).onclick = () => showMode(k);
 
 /* ══ 共用 ══════════════════════════════════════════════ */
 function say(el, text, cls = "hint") { el.className = "msg " + cls; el.innerHTML = text; }
+// Anything that came from the server, a file name or an exception goes through esc()
+// before it reaches innerHTML; say() itself keeps accepting the page's own markup.
+function esc(s) {
+  return String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"})[c]);
+}
 
 fetch("health").then(r => r.json()).then(h => {
   $("subline").textContent = `42 類詞句 · 模型已載入 (${h.classes} 類) · `
@@ -370,7 +375,7 @@ async function startCam() {
     overlay.textContent = denied ? "攝影機權限被拒絕" : `無法啟動攝影機：${e.message}`;
     say(camMsg, denied
       ? "瀏覽器擋下了攝影機。請點網址列左側的圖示允許此網站使用攝影機，再重新整理。"
-      : `無法啟動攝影機：${e.message}`, "err");
+      : `無法啟動攝影機：${esc(e.message)}`, "err");
   }
 }
 
@@ -523,7 +528,7 @@ async function flushAuto(reset = false) {
     renderAutoState(j);
   } catch (e) {
     if (!isCurrent()) return;
-    say(camMsg, "自動模式連線失敗：" + e.message, "err");
+    say(camMsg, "自動模式連線失敗：" + esc(e.message), "err");
     setMode("manual");
   } finally {
     autoSending = false;
@@ -706,14 +711,14 @@ async function sendCam(frames, dur) {
     renderCam(await r.json(), performance.now() - t0, dur);
   } catch (e) {
     $("verdict").className = "hint"; $("verdict").textContent = "連不到伺服器。";
-    say(camMsg, `無法連到伺服器：${e.message}`, "err");
+    say(camMsg, `無法連到伺服器：${esc(e.message)}`, "err");
   } finally { busy = false; recBtn.disabled = !camOn; }
 }
 
 function renderCam(d, rtt, dur) {
   if (!d.ok) {
     $("verdict").className = "hint"; $("verdict").textContent = d.message || "辨識失敗。";
-    say(camMsg, d.message || "伺服器回報失敗。", "err");
+    say(camMsg, esc(d.message) || "伺服器回報失敗。", "err");
     return;
   }
   lastMirror = (d.mirrored ? "需鏡像 (True)" : "不需鏡像 (False)")
@@ -760,12 +765,12 @@ async function pollJob(jobId, progBox, msgEl, btn) {
     await new Promise(r => setTimeout(r, 700));
     let j;
     try { j = await (await fetch("job/" + jobId)).json(); }
-    catch (e) { say(msgEl, `連線中斷：${e.message}`, "err"); break; }
+    catch (e) { say(msgEl, `連線中斷：${esc(e.message)}`, "err"); break; }
 
     if (j.state === "error") {
       setProg(progBox, 0, "失敗");
       progBox.classList.remove("on");
-      say(msgEl, `辨識失敗：${j.error}`, "err");
+      say(msgEl, `辨識失敗：${esc(j.error)}`, "err");
       break;
     }
     const pct = j.total ? (j.done / j.total) * 100 : 4;
@@ -789,7 +794,7 @@ function renderVideo(res, title) {
     return;
   }
   sum.className = "";
-  sum.innerHTML = `<b>${(title || "影片").slice(0, 70)}</b><br>`
+  sum.innerHTML = `<b>${esc((title || "影片").slice(0, 70))}</b><br>`
     + `<span class="hint">影片 ${res.video_seconds ?? res.duration}s · 追蹤 ${res.n_tracked} 幀 `
     + `(有效 ${res.n_valid}) · 切出 ${res.segments.length} 段</span>`;
 
@@ -833,12 +838,12 @@ $("up-btn").onclick = async () => {
                           { method: "POST", body: fd });
     const d = await r.json();
     if (!d.ok) { setProg($("up-prog"), 0, "失敗"); $("up-prog").classList.remove("on");
-                 say($("up-msg"), d.message, "err"); $("up-btn").disabled = false; return; }
+                 say($("up-msg"), esc(d.message), "err"); $("up-btn").disabled = false; return; }
     say($("up-msg"), "已排入處理佇列，處理時間約與影片長度相當。");
     pollJob(d.job_id, $("up-prog"), $("up-msg"), $("up-btn"));
   } catch (e) {
     $("up-prog").classList.remove("on");
-    say($("up-msg"), `上傳失敗：${e.message}`, "err"); $("up-btn").disabled = false;
+    say($("up-msg"), `上傳失敗：${esc(e.message)}`, "err"); $("up-btn").disabled = false;
   }
 };
 
@@ -852,13 +857,13 @@ $("url-btn").onclick = async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ url }) });
     const d = await r.json();
-    if (!d.ok) { $("url-prog").classList.remove("on"); say($("url-msg"), d.message, "err");
+    if (!d.ok) { $("url-prog").classList.remove("on"); say($("url-msg"), esc(d.message), "err");
                  $("url-btn").disabled = false; return; }
     say($("url-msg"), "已排入處理佇列。");
     pollJob(d.job_id, $("url-prog"), $("url-msg"), $("url-btn"));
   } catch (e) {
     $("url-prog").classList.remove("on");
-    say($("url-msg"), `送出失敗：${e.message}`, "err"); $("url-btn").disabled = false;
+    say($("url-msg"), `送出失敗：${esc(e.message)}`, "err"); $("url-btn").disabled = false;
   }
 };
 $("url-input").addEventListener("keydown", e => { if (e.key === "Enter") $("url-btn").click(); });
