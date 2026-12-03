@@ -84,7 +84,7 @@ class ServiceConfig:
 
 _JOBS: dict[str, dict] = {}
 _JOBS_LOCK = threading.Lock()
-_QUEUE: list[tuple[str, Path, bool]] = []
+_QUEUE: list[tuple[str, Path, bool, Path | None]] = []
 _QUEUE_EVENT = threading.Event()
 
 
@@ -133,15 +133,26 @@ def worker_loop(config: ServiceConfig) -> None:
                 _QUEUE_EVENT.clear()
         if item is None:
             continue
-        job_id, path, cleanup = item
-        try:
-            run_video_job(config, job_id, path)
-        except Exception as exc:  # noqa: BLE001 - surfaced to the caller as job error
-            update_job(job_id, state="error", error=str(exc))
-        finally:
-            if cleanup:
-                path.unlink(missing_ok=True)
-            sweep_jobs()
+        _run_queued(config, *item)
+
+
+def _run_queued(
+    config: ServiceConfig, job_id: str, path: Path, cleanup: bool, cleanup_dir: Path | None
+) -> None:
+    try:
+        run_video_job(config, job_id, path)
+    except ValueError as exc:
+        # Our own validation messages ("no frames could be read ...") are safe to show.
+        update_job(job_id, state="error", error=str(exc))
+    except Exception:  # noqa: BLE001 - details go to the server log, not the page
+        print(f"[job {job_id[:8]}] failed:\n{traceback.format_exc()}", flush=True)
+        update_job(job_id, state="error", error="the video could not be processed")
+    finally:
+        if cleanup:
+            path.unlink(missing_ok=True)
+        if cleanup_dir is not None:
+            shutil.rmtree(cleanup_dir, ignore_errors=True)
+        sweep_jobs()
 
 
 def run_video_job(config: ServiceConfig, job_id: str, path: Path) -> None:
@@ -161,9 +172,9 @@ def run_video_job(config: ServiceConfig, job_id: str, path: Path) -> None:
     update_job(job_id, state="done", phase="finished", result=result)
 
 
-def enqueue(job_id: str, path: Path, cleanup: bool = True) -> None:
+def enqueue(job_id: str, path: Path, cleanup: bool = True, cleanup_dir: Path | None = None) -> None:
     with _JOBS_LOCK:
-        _QUEUE.append((job_id, path, cleanup))
+        _QUEUE.append((job_id, path, cleanup, cleanup_dir))
     _QUEUE_EVENT.set()
 
 
