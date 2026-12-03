@@ -88,6 +88,28 @@ class UploadTests(unittest.TestCase):
                 self.assertEqual(status, 200, f"{name}: {raw!r}")
         self.assertEqual(self.enqueue.call_count, len(samples))
 
+    def test_an_aborted_upload_leaves_no_temp_file(self):
+        """A client that resets mid-body used to leave everything it had sent on disk."""
+        import struct
+        import time
+
+        with running_server() as port:
+            client = socket.create_connection(("127.0.0.1", port), timeout=10)
+            body, headers = multipart("clip.mp4", MP4_HEADER + b"\0" * 512 * 1024)
+            client.sendall(
+                b"POST /analyze_upload HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                + f"Content-Type: {headers['Content-Type']}\r\nContent-Length: {len(body) * 20}\r\n\r\n".encode()
+                + body[:-64]
+            )
+            time.sleep(0.5)
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            client.close()  # RST rather than FIN
+            deadline = time.monotonic() + 5
+            while list(self.tmp.iterdir()) and time.monotonic() < deadline:
+                time.sleep(0.1)
+        self.assertEqual(list(self.tmp.iterdir()), [], "an aborted upload left its partial file behind")
+        self.enqueue.assert_not_called()
+
     def test_oversized_upload_is_refused_before_reading(self):
         from webservice.server import MAX_UPLOAD_BYTES
 
