@@ -187,7 +187,7 @@ def analyze_video(
     with MediaPipeLandmarkExtractor(
         hand_model, pose_model, resize_width=resize_width, selfie_flip=selfie_flip
     ) as extractor:
-        frames = extractor.run_video(video_path, progress=progress)
+        frames = extractor.run_video(video_path, progress=progress, max_seconds=max_seconds)
     tracking_seconds = time.perf_counter() - started
 
     if max_seconds > 0:
