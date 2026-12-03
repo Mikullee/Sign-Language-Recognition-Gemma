@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import traceback
 import uuid
 from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,6 +57,14 @@ MAX_VIDEO_SECONDS = 180.0
 JOB_TTL_SECONDS = 3600
 VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}
 DOWNLOAD_TIMEOUT = 150
+
+
+class HttpError(Exception):
+    """A request failure with a specific status code and a client-safe message."""
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 class ServiceConfig:
@@ -194,6 +203,8 @@ def frames_from_payload(raw_frames: list[dict]) -> list[TrackedFrame]:
     the same convention the training cache was built under.  Flipping or swapping
     sides in the page would put inference on a different distribution.
     """
+    if not isinstance(raw_frames, list):
+        raise ValueError("'frames' must be a list")
     frames: list[TrackedFrame] = []
     for index, entry in enumerate(raw_frames):
         if not isinstance(entry, dict):
@@ -209,13 +220,33 @@ def frames_from_payload(raw_frames: list[dict]) -> list[TrackedFrame]:
         frames.append(
             TrackedFrame(
                 index=index,
-                timestamp=float(entry.get("timestamp", index / 30.0)),
+                timestamp=_timestamp(entry.get("timestamp"), index / 30.0),
                 pose=_points(entry.get("pose"), POSE_LANDMARKS),
                 hands=hands,
                 pose_visibility=_pose_visibility(entry.get("pose")),
             )
         )
     return frames
+
+
+def _timestamp(raw: Any, default: float) -> float:
+    """A frame time in seconds; a missing or null value falls back to 30 fps spacing."""
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ValueError("frame timestamps must be numbers")
+    return float(raw)
+
+
+def load_json_object(raw: bytes) -> dict:
+    """Parse a request body that must be a JSON object, as a 4xx on any failure."""
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("JSON is nested too deeply") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("request body must be a JSON object")
+    return payload
 
 
 def _pose_visibility(raw):
@@ -504,6 +535,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _content_length(self, limit: int) -> int:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError as exc:
+            raise ValueError("invalid Content-Length") from exc
+        if length <= 0:
+            raise ValueError("payload is empty")
+        if length > limit:
+            raise HttpError(413, f"payload is larger than {limit} bytes")
+        return length
+
     def _file(self, path: Path) -> None:
         if not path.is_file():
             self._json({"ok": False, "message": f"not found: {path.name}"}, 404)
@@ -594,25 +636,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._handle_url()
             else:
                 self._json({"ok": False, "message": f"no such route: {route}"}, 404)
+        except HttpError as exc:
+            self.close_connection = True  # the body may be unread
+            self._json({"ok": False, "message": str(exc)}, exc.status)
         except ValueError as exc:
             self._json({"ok": False, "message": str(exc)}, 400)
-        except Exception as exc:  # noqa: BLE001 - never leak a traceback to the page
-            self._json({"ok": False, "message": f"server error: {exc}"}, 500)
+        except (TimeoutError, ConnectionError):
+            self.close_connection = True  # stalled or vanished client; nobody to answer
+        except Exception:  # noqa: BLE001 - never leak internals to the page
+            print(f"[error] {route}:\n{traceback.format_exc()}", flush=True)
+            self._json({"ok": False, "message": "internal server error"}, 500)
 
     def _handle_predict(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > MAX_JSON_BYTES:
-            raise ValueError("payload is empty or too large")
-        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        payload = load_json_object(self.rfile.read(self._content_length(MAX_JSON_BYTES)))
         result = predict_payload(self.config, payload)
         result["ok"] = True
         self._json(result)
 
     def _handle_stream(self) -> None:
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > MAX_JSON_BYTES:
-            raise ValueError("payload is empty or too large")
-        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        payload = load_json_object(self.rfile.read(self._content_length(MAX_JSON_BYTES)))
         self._json(stream_payload(self.config, payload))
 
     def _handle_upload(self) -> None:
