@@ -22,6 +22,8 @@ it to a trusted network or put it behind a reverse proxy that authenticates.
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import ipaddress
 import json
 import os
@@ -566,14 +568,56 @@ def validate_fetch_url(url: str) -> None:
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 
+#: Inline <script> blocks are allowed by hash, so the CSP needs no 'unsafe-inline'.
+_INLINE_SCRIPT = re.compile(rb"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", re.S)
+
+
+def _browser_newlines(text: bytes) -> bytes:
+    """HTML parsers turn CRLF and lone CR into LF before hashing a script."""
+    return text.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
+def content_security_policy(html: bytes) -> str:
+    hashes = " ".join(
+        "'sha256-"
+        + base64.b64encode(hashlib.sha256(_browser_newlines(block)).digest()).decode()
+        + "'"
+        for block in _INLINE_SCRIPT.findall(html)
+    )
+    return "; ".join(
+        [
+            "default-src 'self'",
+            f"script-src 'self' {hashes} 'wasm-unsafe-eval'".replace("  ", " "),
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:",
+            "media-src 'self' blob:",
+            "connect-src 'self'",
+            "worker-src 'self' blob:",
+            "object-src 'none'",
+            "base-uri 'none'",
+            "form-action 'self'",
+            "frame-ancestors 'none'",
+        ]
+    )
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "Knee42Webservice"
     timeout = REQUEST_TIMEOUT_SECONDS
     config: ServiceConfig
 
+    def version_string(self) -> str:
+        return self.server_version  # no Python version in the Server header
+
     def log_message(self, fmt: str, *args: Any) -> None:
         print(f"[{self.log_date_time_string()}] {fmt % args}", flush=True)
+
+    def end_headers(self) -> None:
+        # On every response, including the stdlib's own error pages.
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
 
     # -- helpers ------------------------------------------------------------
 
@@ -582,6 +626,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
@@ -595,6 +640,19 @@ class Handler(BaseHTTPRequestHandler):
         if length > limit:
             raise HttpError(413, f"payload is larger than {limit} bytes")
         return length
+
+    def _cross_site(self) -> bool:
+        """True when a browser says this POST comes from another site.
+
+        The service sends no CORS headers, so other sites cannot read replies,
+        but a form or a text/plain fetch would still be *processed*. Requests
+        without an Origin (curl, the team's server-side proxy) are unaffected.
+        """
+        origin = self.headers.get("Origin")
+        if origin is None:
+            return False
+        host = (self.headers.get("Host") or "").strip().lower()
+        return urlsplit(origin).netloc.lower() != host or not host
 
     def _file(self, path: Path) -> None:
         if not path.is_file():
@@ -614,6 +672,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
+        if suffix == ".html":
+            self.send_header("Content-Security-Policy", content_security_policy(body))
         self.end_headers()
         self.wfile.write(body)
 
@@ -672,6 +732,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
         route = self.path.split("?", 1)[0]
         try:
+            if self._cross_site():
+                raise HttpError(403, "cross-site requests are not accepted")
             if route == "/predict":
                 self._handle_predict()
             elif route == "/stream":
