@@ -126,6 +126,24 @@ curl -k https://127.0.0.1:8642/job/<job_id>
 
 上傳的影片寫到系統暫存目錄,處理完立即刪除;工作紀錄保留一小時後清除。
 
+## 安全設定（SecureKnee42）
+
+評估報告見 [`docs/security/SecureKnee42-assessment.md`](../docs/security/SecureKnee42-assessment.md)。
+
+- 上傳須宣告 `video/*` 或 `application/octet-stream`,且檔頭須符合副檔名的容器格式;
+  任何被拒絕或中斷的上傳都會刪除暫存檔。影片只追蹤前 180 秒。
+- `/stream` 必須帶 `session`(1–64 個英數字、`-`、`_`),同時最多 256 個 session。
+- 帶有其他網站 `Origin` 的 POST 一律回 403;沒有 `Origin` 的請求(curl、伺服器端 proxy)不受影響。
+- 連線閒置 60 秒即中斷;超過上限的請求回 413。
+- 開啟 `--allow-url-fetch` 時,網址必須解析為公開位址。此檢查不涵蓋 HTTP 轉址與 DNS rebinding,
+  若需要開放,仍應在網路層阻擋對內部網段的連線。
+- 釘選模型清單:以 `--expected-manifest-sha256 <雜湊>`(或環境變數 `SLR_EXPECTED_MANIFEST_SHA256`)啟動時,
+  `integrity_manifest.sha256` 本身的 SHA-256(以 LF 換行計算)不符就拒絕啟動。預設不啟用。取得目前的值:
+
+  ```bash
+  python -c "from recognition.transformer.recognizer import sha256_canonical_text_file as h; print(h('artifacts/realtime/best_current/integrity_manifest.sha256'))"
+  ```
+
 ## 已知限制
 
 - 影片工作一次只跑一件,其餘排隊。
