@@ -775,9 +775,9 @@ Round 3–10 雖有更高的 Dev 分數，但違反已凍結的 64 幀輸入契�
 python -m pytest tests/ -q
 ```
 
-目前 230 項,涵蓋特徵合約、bundle 完整性與竄改偵測、切段邏輯、
+目前 467 項(另有 24 項 Node.js 前端測試,`node --test tests/web_*.test.*`),涵蓋特徵合約、bundle 完整性與竄改偵測、切段邏輯、
 訓練協定(留一簽者是否真的把該簽者排除、發布模型是否拒絕宣稱保留分數)、
-web service 的 multipart 與 payload 解析,以及封裝與敏感資訊掃描。
+web service 的 multipart 與 payload 解析、SecureKnee42 安全回歸測試,以及封裝與敏感資訊掃描。
 
 
 
