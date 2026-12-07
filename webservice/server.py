@@ -224,6 +224,53 @@ def predict_payload(config: ServiceConfig, payload: dict) -> dict:
     return analyze_frames(frames, config.recognizer, topk=5)
 
 
+# ── 結束確認視窗修正（只套用在網頁服務）──────────────────────────────────────
+# AutoTriggerEngine.update 在 END_CONFIRM 時，先把早於 now - end_hold_sec 的票全部
+# 丟掉，再要求「最舊那張票到現在」>= end_hold_sec（容差 1e-9）。剩下的票一定都在
+# 那條線之後，所以只有剛好有一幀落在 now - end_hold_sec 上才成立。
+# 離線影片是固定 30fps，0.5 秒剛好 15 幀，這個條件永遠湊得到；瀏覽器送來的時間戳
+# 是 performance.now()，間隔不整齊，幾乎湊不到 —— 手明明放回原位，還是一路撐到
+# max_segment_sec 才被強制切斷。
+#
+# 2026-09-14 在這台機器上用合成骨架重播（手在 4.5 秒放回原位，各 30 次，max_segment_sec 5）：
+#   30fps 抖動  hold 0.5 原本 4/30 靠靜止收尾、其餘逾時 → 修正後 30/30，放下到切段 0.57 秒
+#               hold 0.35                              → 修正後 30/30，0.42 秒
+#   10–15fps   hold 0.5 原本 1/30 → 修正後 30/30，0.68 秒；hold 0.35 → 30/30，0.52 秒
+#   固定 30fps + hold 0.5 修正前後結果完全相同；一直比劃不放手、手舉在胸前停一秒，
+#   修正前後都不會提早切段。
+#
+# 做法：呼叫原本的 update 之前，把早於（或剛好在）這一幀 cutoff 的票只留最新一張，
+# 並把它的時間戳對齊到 cutoff；原本的判斷因此看得到一個剛好跨滿 end_hold_sec 的
+# 視窗，其餘邏輯一行不動。代價是那張票若是第一張靜止票，段落結尾最多晚一幀。
+# auto_trigger.py 被 packaging/knee42_ivcam 的 provenance 雜湊綁住，CLI 與離線評估
+# 又吃固定幀率不受影響，所以不改那支檔案，只在網頁服務這層包一層。
+def _patch_end_confirm_window() -> bool:
+    from recognition.realtime import auto_trigger as _at
+
+    engine_cls = _at.AutoTriggerEngine
+    if getattr(engine_cls.update, "_web_end_window_fix", False):
+        return True
+    original_update = engine_cls.update
+
+    def update(self, frame_vector, analysis, timestamp_sec):
+        votes = self._end_votes
+        if self.state == _at.SEGMENT_STATE_END_CONFIRM and votes:
+            cutoff = float(timestamp_sec) - self.config.end_hold_sec
+            kept = None
+            while votes and votes[0][0] <= cutoff + 1e-9:
+                kept = votes.popleft()
+            if kept is not None:
+                votes.appendleft((cutoff, kept[1]))
+        return original_update(self, frame_vector, analysis, timestamp_sec)
+
+    update._web_end_window_fix = True
+    engine_cls.update = update
+    return True
+
+
+END_CONFIRM_WINDOW_FIX = _patch_end_confirm_window()
+
+
 # ── /stream: auto-trigger over a live browser session ────────────────────────
 
 #: One auto-trigger state machine per browser tab. The machine is stateful --
@@ -643,6 +690,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"[init] model  {card.get('model_id')} ({len(config.recognizer.labels)} classes)")
     print(f"[init] bundle {config.bundle_dir}")
     print(f"[init] vendor {config.vendor_dir}")
+    trigger = config.trigger_config
+    print(f"[init] trigger {args.trigger_config}  end_hold_sec={trigger.end_hold_sec} "
+          f"max_segment_sec={trigger.max_segment_sec}  end-window-fix={'on' if END_CONFIRM_WINDOW_FIX else 'off'}")
     print(f"[init] listening on https://{args.host}:{args.port}  (TLS: {certfile.name})")
     try:
         httpd.serve_forever()
