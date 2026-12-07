@@ -41,7 +41,13 @@ class StreamIsolationTests(unittest.TestCase):
             request(port, "POST", "/stream", json.dumps(first).encode(), {"Content-Type": "application/json"})
             _, _, raw = request(port, "POST", "/stream", json.dumps(second).encode(),
                                 {"Content-Type": "application/json"})
-        self.assertEqual(json.loads(raw)["discarded_frames"], 0)
+        self.assertTrue(json.loads(raw)["ok"])
+        # The live state machine nudges non-increasing timestamps forward
+        # instead of discarding them, so check the per-session clocks directly:
+        # tab two must not inherit tab one's 50-second clock.
+        from webservice import server
+        self.assertEqual(server._STREAMS["tab-one-1234"]["last_timestamp"], 50.0)
+        self.assertEqual(server._STREAMS["tab-two-5678"]["last_timestamp"], 1.0)
 
     def test_session_table_is_bounded(self):
         from webservice import server

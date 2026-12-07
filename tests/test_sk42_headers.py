@@ -45,7 +45,7 @@ class HeaderTests(unittest.TestCase):
         import re
 
         with running_server() as port:
-            for page in ("/", "/replay.html"):
+            for page in ("/",):  # the live version has no replay page
                 _, headers, body = request(port, "GET", page)
                 csp = headers["content-security-policy"]
                 scripts = re.findall(rb"<script(?![^>]*\bsrc=)[^>]*>(.*?)</script>", body, re.S)

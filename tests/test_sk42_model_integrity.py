@@ -63,7 +63,7 @@ class PinnedManifestTests(unittest.TestCase):
         from webservice.server import main
 
         with self.assertRaises(IntegrityError):
-            main(["--http", "--host", "127.0.0.1", "--bundle", str(self.bundle),
+            main(["--host", "127.0.0.1", "--bundle", str(self.bundle),
                   "--expected-manifest-sha256", "0" * 64])
 
 
