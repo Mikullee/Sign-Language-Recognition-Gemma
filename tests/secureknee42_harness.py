@@ -21,12 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = ROOT / "artifacts" / "realtime" / "best_current"
 
 def _stub_config(**overrides):
-    from recognition.transformer.live_trigger import load_web_trigger_config
-    from webservice.server import DEFAULT_TRIGGER_CONFIG
+    # The live service runs the v13 AutoTriggerEngine, configured from this file
+    # by default (webservice.server --trigger-config).
+    from recognition.realtime.auto_trigger import load_auto_trigger_config
+
+    DEFAULT_TRIGGER_CONFIG = Path("configs") / "auto_trigger_knee_v1.json"
 
     fields = dict(
         recognizer=None,
-        trigger_config=load_web_trigger_config(ROOT / DEFAULT_TRIGGER_CONFIG),
+        trigger_config=load_auto_trigger_config(ROOT / DEFAULT_TRIGGER_CONFIG),
         allow_url_fetch=False,
         vendor_dir=ROOT / "webservice" / "vendor" / "mediapipe",
         hand_model=None,
